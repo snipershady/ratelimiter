@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests\Integration;
 
 use RateLimiter\Enum\CacheEnum;
@@ -33,10 +35,10 @@ use RateLimiter\Tests\Integration\Contract\AbstractRedisFamilyContractTestCase;
  *
  * @example ./vendor/bin/phpunit tests/Integration/PhpRedisRateLimiterTest.php
  */
-class PhpRedisRateLimiterTest extends AbstractRedisFamilyContractTestCase
+final class PhpRedisRateLimiterTest extends AbstractRedisFamilyContractTestCase
 {
     #[\Override]
-    protected function connect(): object
+    protected function connect(): \Redis
     {
         $redis = new \Redis();
         $redis->pconnect(
@@ -97,6 +99,6 @@ class PhpRedisRateLimiterTest extends AbstractRedisFamilyContractTestCase
         $this->redis->rPush($violationCountKey, 'not_a_counter');
 
         $this->expectException(\RuntimeException::class);
-        $limiter->isLimitedWithBan($key, 5, 60, 3, 30, 120, null);
+        $limiter->isLimitedWithBan($key, 5, 60, 3, 30, 120, clientIp: null);
     }
 }

@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests\Integration;
 
 use RateLimiter\Enum\CacheEnum;
@@ -36,16 +38,14 @@ use RateLimiter\Tests\Integration\Contract\AbstractRateLimiterContractTestCase;
  *
  * @example ./vendor/bin/phpunit tests/Integration/ApcuRateLimiterTest.php
  */
-class ApcuRateLimiterTest extends AbstractRateLimiterContractTestCase
+final class ApcuRateLimiterTest extends AbstractRateLimiterContractTestCase
 {
-    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         apcu_clear_cache();
     }
 
-    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

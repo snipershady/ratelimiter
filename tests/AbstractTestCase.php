@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests;
 
 use PHPUnit\Framework\TestCase;
@@ -36,7 +38,7 @@ abstract class AbstractTestCase extends TestCase
     #[\Override]
     public static function setUpBeforeClass(): void
     {
-        set_error_handler(function ($errno, $errstr, $errfile, $errline): false {
+        set_error_handler(static function ($errno, $errstr, $errfile, $errline): false {
             // error was suppressed with the @-operator
             if (0 === error_reporting()) {
                 return false;
@@ -47,8 +49,8 @@ abstract class AbstractTestCase extends TestCase
         try {
             apcu_cache_info();
         } catch (\Exception $exception) {
-            echo PHP_EOL . $exception->getMessage() . PHP_EOL;
-            echo PHP_EOL . '[APCU]' . PHP_EOL . ' apc.enable_cli=1' . PHP_EOL;
+            echo \PHP_EOL . $exception->getMessage() . \PHP_EOL;
+            echo \PHP_EOL . '[APCU]' . \PHP_EOL . ' apc.enable_cli=1' . \PHP_EOL;
             exit;
         }
     }

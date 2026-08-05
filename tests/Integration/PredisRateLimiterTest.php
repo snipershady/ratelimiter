@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests\Integration;
 
 use Predis\Client;
@@ -32,12 +34,12 @@ use RateLimiter\Tests\Integration\Contract\AbstractRedisFamilyContractTestCase;
  *
  * @example ./vendor/bin/phpunit tests/Integration/PredisRateLimiterTest.php
  */
-class PredisRateLimiterTest extends AbstractRedisFamilyContractTestCase
+final class PredisRateLimiterTest extends AbstractRedisFamilyContractTestCase
 {
     #[\Override]
-    protected function connect(): object
+    protected function connect(): Client
     {
-        return new Client(sprintf('tcp://%s:%d?persistent=redis01', $this->servername, $this->port));
+        return new Client(\sprintf('tcp://%s:%d?persistent=redis01', $this->servername, $this->port));
     }
 
     #[\Override]

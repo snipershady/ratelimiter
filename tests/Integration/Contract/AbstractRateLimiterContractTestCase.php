@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests\Integration\Contract;
 
 use RateLimiter\Service\AbstractRateLimiterService;

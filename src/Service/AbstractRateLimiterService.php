@@ -185,7 +185,7 @@ abstract class AbstractRateLimiterService implements RateLimiterInterface
     protected function checkTTL(int $ttl): void
     {
         if (!$this->isPositiveInteger($ttl)) {
-            throw new \InvalidArgumentException(sprintf('TTL must be a positive integer, %d given', $ttl));
+            throw new \InvalidArgumentException(\sprintf('TTL must be a positive integer, %d given', $ttl));
         }
     }
 
@@ -197,7 +197,7 @@ abstract class AbstractRateLimiterService implements RateLimiterInterface
     protected function checkTimeFrame(int $timeFrame): void
     {
         if (!$this->isPositiveInteger($timeFrame)) {
-            throw new \InvalidArgumentException(sprintf('TimeFrame must be a positive integer, %d given', $timeFrame));
+            throw new \InvalidArgumentException(\sprintf('TimeFrame must be a positive integer, %d given', $timeFrame));
         }
     }
 
@@ -213,7 +213,7 @@ abstract class AbstractRateLimiterService implements RateLimiterInterface
     protected function checkMaxAttempts(int $maxAttempts): void
     {
         if (!$this->isPositiveInteger($maxAttempts)) {
-            throw new \InvalidArgumentException(sprintf('MaxAttempts must be a positive integer, %d given', $maxAttempts));
+            throw new \InvalidArgumentException(\sprintf('MaxAttempts must be a positive integer, %d given', $maxAttempts));
         }
     }
 
@@ -225,11 +225,11 @@ abstract class AbstractRateLimiterService implements RateLimiterInterface
     protected function checkKey(string $key): void
     {
         if ('' === $key) {
-            throw new \InvalidArgumentException(sprintf('Key cannot be empty, %s given, instead', $key));
+            throw new \InvalidArgumentException(\sprintf('Key cannot be empty, %s given, instead', $key));
         }
 
-        if (strlen($key) > self::MAX_KEY_LENGTH) {
-            throw new \InvalidArgumentException(sprintf('Key must be at most %d bytes, %d given', self::MAX_KEY_LENGTH, strlen($key)));
+        if (\strlen($key) > self::MAX_KEY_LENGTH) {
+            throw new \InvalidArgumentException(\sprintf('Key must be at most %d bytes, %d given', self::MAX_KEY_LENGTH, \strlen($key)));
         }
     }
 
@@ -240,8 +240,8 @@ abstract class AbstractRateLimiterService implements RateLimiterInterface
      */
     protected function checkClientIp(?string $clientIp): void
     {
-        if (null !== $clientIp && strlen($clientIp) > self::MAX_CLIENT_IP_LENGTH) {
-            throw new \InvalidArgumentException(sprintf('Client IP must be at most %d bytes, %d given', self::MAX_CLIENT_IP_LENGTH, strlen($clientIp)));
+        if (null !== $clientIp && \strlen($clientIp) > self::MAX_CLIENT_IP_LENGTH) {
+            throw new \InvalidArgumentException(\sprintf('Client IP must be at most %d bytes, %d given', self::MAX_CLIENT_IP_LENGTH, \strlen($clientIp)));
         }
     }
 
@@ -250,7 +250,7 @@ abstract class AbstractRateLimiterService implements RateLimiterInterface
      * compiling and behaving exactly as before — this parameter is a pure
      * addition to the factory, not a change to it.
      */
-    public static function factory(CacheEnum $cacheEnum, Client|\Redis|\Memcached|null $client = null, AlgorithmEnum $algorithmEnum = AlgorithmEnum::FIXED_WINDOW): AbstractRateLimiterService
+    public static function factory(CacheEnum $cacheEnum, Client|\Redis|\Memcached|null $client = null, AlgorithmEnum $algorithmEnum = AlgorithmEnum::FIXED_WINDOW): self
     {
         return match ($algorithmEnum) {
             AlgorithmEnum::FIXED_WINDOW => match ($cacheEnum) {

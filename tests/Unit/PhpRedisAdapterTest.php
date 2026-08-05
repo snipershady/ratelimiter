@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
@@ -37,7 +39,7 @@ use RateLimiter\Adapter\PhpRedisAdapter;
  *
  * @example ./vendor/bin/phpunit tests/Unit/PhpRedisAdapterTest.php
  */
-class PhpRedisAdapterTest extends TestCase
+final class PhpRedisAdapterTest extends TestCase
 {
     public function testIncrementReturnsIncrementedValue(): void
     {
@@ -64,7 +66,7 @@ class PhpRedisAdapterTest extends TestCase
         $adapter = new PhpRedisAdapter($redis);
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Redis INCR failed for key "key"');
+        $this->expectExceptionMessageIsOrContains('Redis INCR failed for key "key"');
         $adapter->increment('key');
     }
 
@@ -99,7 +101,7 @@ class PhpRedisAdapterTest extends TestCase
         $adapter = new PhpRedisAdapter($redis);
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Redis EXPIRE/GET transaction failed for key "key"');
+        $this->expectExceptionMessageIsOrContains('Redis EXPIRE/GET transaction failed for key "key"');
         $adapter->expireAndGet('key', 30);
     }
 

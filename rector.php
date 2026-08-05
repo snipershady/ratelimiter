@@ -2,51 +2,58 @@
 
 declare(strict_types=1);
 
+use Rector\CodeQuality\Rector\CallLike\AddNameToBooleanArgumentRector;
+use Rector\CodeQuality\Rector\CallLike\AddNameToNullArgumentRector;
 use Rector\CodingStyle\Rector\Stmt\NewlineAfterStatementRector;
 use Rector\Config\RectorConfig;
 use Rector\Naming\Rector\Assign\RenameVariableToMatchMethodCallReturnTypeRector;
 use Rector\Naming\Rector\Class_\RenamePropertyToMatchTypeRector;
 use Rector\Naming\Rector\ClassMethod\RenameVariableToMatchNewTypeRector;
-use Rector\Php84\Rector\MethodCall\NewMethodCallWithoutParenthesesRector;
+use Rector\PHPUnit\Set\PHPUnitSetList;
 use Rector\Set\ValueObject\LevelSetList;
-use Rector\ValueObject\PhpVersion;
 
 return RectorConfig::configure()
                 ->withPaths([
-                    __DIR__ . '/src',                    
-                    __DIR__ . '/tests',                    
+                    __DIR__ . '/src',
+                    __DIR__ . '/tests',
                 ])
+                ->withCache(__DIR__ . '/.rector.cache')
                 ->withSkip([
                     //__DIR__ . '/tests',
                     NewlineAfterStatementRector::class,
-                    NewMethodCallWithoutParenthesesRector::class,
                     RenamePropertyToMatchTypeRector::class,
                     RenameVariableToMatchMethodCallReturnTypeRector::class,
-                    RenameVariableToMatchNewTypeRector::class
+                    RenameVariableToMatchNewTypeRector::class,
+                    // Named-args on false/null/true break PHPUnit's MockObject
+                    // stub methods (e.g. willReturn()), which forbid named
+                    // arguments via @no-named-arguments — see PHPStan
+                    // "argument.named" errors this previously caused.
+                    AddNameToBooleanArgumentRector::class,
+                    AddNameToNullArgumentRector::class,
                 ])
                 ->withPreparedSets(
-                        //deadCode: true,
-                        //codeQuality: true,
+                        deadCode: true,
+                        codeQuality: true,
                         codingStyle: true,
-                        naming: true,
+                        typeDeclarations: true,
+                        typeDeclarationDocblocks: true,
                         privatization: true,
-                        //typeDeclarations: true,
-                        //rectorPreset: true
+                        naming: true,
+                        namedArgs: true,
+                        instanceOf: true,
+                        earlyReturn: true,
+                        phpunitCodeQuality: true,
+                        phpunitNarrowAsserts: true,
+                        phpunitMockToStub: true,
                 )
-                ->withPhpSets(php85: true)
-                ->withPhpVersion(PhpVersion::PHP_85)
-                ->withAttributesSets(symfony: true, doctrine: true)
-                ->withComposerBased(twig: true, doctrine: true, phpunit: true, symfony: true)
+                ->withSets([
+                    PHPUnitSetList::PHPUNIT_130,
+                ])
+                ->withAttributesSets(phpunit: true)
+                ->withComposerBased(phpunit: true)
                 ->withSets(
                         [
-                            LevelSetList::UP_TO_PHP_85
+                            LevelSetList::UP_TO_PHP_83,
                         ]
                 )
-                ->withRules(
-                        [
-                        ]
-                )
-                ->withTypeCoverageLevel(50)
-                ->withDeadCodeLevel(50)
-                ->withCodeQualityLevel(50)
 ;

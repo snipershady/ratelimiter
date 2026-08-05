@@ -45,7 +45,6 @@ abstract class AbstractRedisSlidingLogContractTestCase extends AbstractRateLimit
 
     abstract protected function cacheEnum(): CacheEnum;
 
-    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -53,7 +52,6 @@ abstract class AbstractRedisSlidingLogContractTestCase extends AbstractRateLimit
         $this->redis->flushall();
     }
 
-    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

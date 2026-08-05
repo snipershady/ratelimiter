@@ -34,10 +34,10 @@ use RateLimiter\Tests\Integration\Contract\AbstractRedisSlidingLogContractTestCa
  *
  * @example ./vendor/bin/phpunit tests/Integration/PhpRedisSlidingWindowRateLimiterTest.php
  */
-class PhpRedisSlidingWindowRateLimiterTest extends AbstractRedisSlidingLogContractTestCase
+final class PhpRedisSlidingWindowRateLimiterTest extends AbstractRedisSlidingLogContractTestCase
 {
     #[\Override]
-    protected function connect(): object
+    protected function connect(): \Redis
     {
         $redis = new \Redis();
         $redis->pconnect(

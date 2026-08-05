@@ -9,6 +9,8 @@ $finder = (new PhpCsFixer\Finder())
 return (new PhpCsFixer\Config())
                 ->setRules([
                     '@Symfony' => true,
+                    '@Symfony:risky' => true,
+                    'declare_strict_types' => true,
                     'array_syntax' => ['syntax' => 'short'],
                     'list_syntax' => ['syntax' => 'short'],
                     'modernize_types_casting' => true,

@@ -35,12 +35,12 @@ use RateLimiter\Tests\Integration\Contract\AbstractRedisSlidingLogContractTestCa
  *
  * @example ./vendor/bin/phpunit tests/Integration/PredisSlidingWindowRateLimiterTest.php
  */
-class PredisSlidingWindowRateLimiterTest extends AbstractRedisSlidingLogContractTestCase
+final class PredisSlidingWindowRateLimiterTest extends AbstractRedisSlidingLogContractTestCase
 {
     #[\Override]
-    protected function connect(): object
+    protected function connect(): Client
     {
-        return new Client(sprintf('tcp://%s:%d?persistent=redis01_sliding', $this->servername, $this->port));
+        return new Client(\sprintf('tcp://%s:%d?persistent=redis01_sliding', $this->servername, $this->port));
     }
 
     #[\Override]

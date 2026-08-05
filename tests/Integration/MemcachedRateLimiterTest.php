@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests\Integration;
 
 use RateLimiter\Enum\CacheEnum;
@@ -41,7 +43,7 @@ use RateLimiter\Tests\Integration\Contract\AbstractRateLimiterContractTestCase;
  *
  * @example ./vendor/bin/phpunit tests/Integration/MemcachedRateLimiterTest.php
  */
-class MemcachedRateLimiterTest extends AbstractRateLimiterContractTestCase
+final class MemcachedRateLimiterTest extends AbstractRateLimiterContractTestCase
 {
     private \Memcached $memcached;
 
@@ -54,14 +56,14 @@ class MemcachedRateLimiterTest extends AbstractRateLimiterContractTestCase
     #[\Override]
     public static function setUpBeforeClass(): void
     {
-        set_error_handler(function (int $errno, string $errstr, string $errfile, int $errline): false {
+        set_error_handler(static function (int $errno, string $errstr, string $errfile, int $errline): false {
             if (0 === error_reporting()) {
                 return false;
             }
             throw new \ErrorException($errstr, 0, $errno, $errfile, $errline);
         });
 
-        if (!extension_loaded('memcached')) {
+        if (!\extension_loaded('memcached')) {
             self::markTestSkipped('The memcached extension is not available.');
         }
 
@@ -70,12 +72,11 @@ class MemcachedRateLimiterTest extends AbstractRateLimiterContractTestCase
 
         $versions = $memcached->getVersion();
 
-        if (false === $versions || \in_array(false, $versions, true)) {
+        if (false === $versions || \in_array(needle: false, haystack: $versions, strict: true)) {
             self::markTestSkipped('Cannot connect to Memcached at memcache-server:11211.');
         }
     }
 
-    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -86,7 +87,6 @@ class MemcachedRateLimiterTest extends AbstractRateLimiterContractTestCase
         $this->memcached->flush();
     }
 
-    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -318,7 +318,7 @@ class MemcachedRateLimiterTest extends AbstractRateLimiterContractTestCase
      */
     public function testMemcachedFailsClosedOnBackendError(): void
     {
-        $memcached = new \Memcached('rl_test_unreachable_' . microtime(true));
+        $memcached = new \Memcached('rl_test_unreachable_' . microtime(as_float: true));
         // Tight timeouts so the test fails fast instead of hanging.
         $memcached->setOption(\Memcached::OPT_CONNECT_TIMEOUT, 200);
         $memcached->setOption(\Memcached::OPT_SEND_TIMEOUT, 200000);

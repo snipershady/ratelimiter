@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
@@ -39,7 +41,7 @@ use RateLimiter\Service\RateLimiterServiceMemcached;
  *
  * @example ./vendor/bin/phpunit tests/Unit/RateLimiterServiceMemcachedUnitTest.php
  */
-class RateLimiterServiceMemcachedUnitTest extends TestCase
+final class RateLimiterServiceMemcachedUnitTest extends TestCase
 {
     /**
      * Returns a callback usable as a mock return-value callback: it yields
@@ -50,7 +52,7 @@ class RateLimiterServiceMemcachedUnitTest extends TestCase
      *
      * @param list<int> $values
      */
-    private static function sequence(array $values): \Closure
+    private function sequence(array $values): \Closure
     {
         return static function () use (&$values) {
             return \count($values) > 1 ? array_shift($values) : $values[0];
@@ -70,7 +72,7 @@ class RateLimiterServiceMemcachedUnitTest extends TestCase
             ->with('key')
             ->willReturnOnConsecutiveCalls(false, 2);
         $memcached->expects($this->once())->method('add')->willReturn(false);
-        $memcached->method('getResultCode')->willReturnCallback(self::sequence([
+        $memcached->method('getResultCode')->willReturnCallback($this->sequence([
             \Memcached::RES_NOTFOUND,
             \Memcached::RES_NOTSTORED,
         ]));
@@ -87,9 +89,9 @@ class RateLimiterServiceMemcachedUnitTest extends TestCase
     public function testLostAddRaceThenRetryIncrementFailsThrows(): void
     {
         $memcached = $this->createStub(\Memcached::class);
-        $memcached->method('increment')->willReturnOnConsecutiveCalls(false, false);
+        $memcached->method('increment')->willReturn(false);
         $memcached->method('add')->willReturn(false);
-        $memcached->method('getResultCode')->willReturnCallback(self::sequence([
+        $memcached->method('getResultCode')->willReturnCallback($this->sequence([
             \Memcached::RES_NOTFOUND,
             \Memcached::RES_NOTSTORED,
         ]));
@@ -98,7 +100,7 @@ class RateLimiterServiceMemcachedUnitTest extends TestCase
         $service = new RateLimiterServiceMemcached($memcached);
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Memcached increment() failed for key "key"');
+        $this->expectExceptionMessageIsOrContains('Memcached increment() failed for key "key"');
         $service->isLimited('key', 5, 10);
     }
 
@@ -112,7 +114,7 @@ class RateLimiterServiceMemcachedUnitTest extends TestCase
         $memcached = $this->createStub(\Memcached::class);
         $memcached->method('increment')->willReturn(false);
         $memcached->method('add')->willReturn(false);
-        $memcached->method('getResultCode')->willReturnCallback(self::sequence([
+        $memcached->method('getResultCode')->willReturnCallback($this->sequence([
             \Memcached::RES_NOTFOUND,
             \Memcached::RES_SERVER_ERROR,
         ]));
@@ -121,7 +123,7 @@ class RateLimiterServiceMemcachedUnitTest extends TestCase
         $service = new RateLimiterServiceMemcached($memcached);
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Memcached add() failed for key "key"');
+        $this->expectExceptionMessageIsOrContains('Memcached add() failed for key "key"');
         $service->isLimited('key', 5, 10);
     }
 
@@ -141,7 +143,7 @@ class RateLimiterServiceMemcachedUnitTest extends TestCase
         $service = new RateLimiterServiceMemcached($memcached);
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Memcached increment() failed for key "key"');
+        $this->expectExceptionMessageIsOrContains('Memcached increment() failed for key "key"');
         $service->isLimited('key', 5, 10);
     }
 

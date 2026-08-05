@@ -147,7 +147,7 @@ class PhpRedisAdapter implements RedisAdapterInterface, SlidingLogAdapterInterfa
 
     private function failure(string $operation, string $key): \RuntimeException
     {
-        return new \RuntimeException(sprintf(
+        return new \RuntimeException(\sprintf(
             'Redis %s failed for key "%s": %s',
             $operation,
             $key,

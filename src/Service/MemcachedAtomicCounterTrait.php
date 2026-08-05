@@ -103,7 +103,7 @@ trait MemcachedAtomicCounterTrait
 
     private function memcachedFailure(string $operation, string $key): \RuntimeException
     {
-        return new \RuntimeException(sprintf(
+        return new \RuntimeException(\sprintf(
             'Memcached %s() failed for key "%s": %s (code %d)',
             $operation,
             $key,

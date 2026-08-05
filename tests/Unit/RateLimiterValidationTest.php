@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests\Unit;
 
 use RateLimiter\Enum\CacheEnum;
@@ -32,11 +34,10 @@ use RateLimiter\Tests\AbstractTestCase;
  *
  * @example ./vendor/bin/phpunit tests/Unit/RateLimiterValidationTest.php
  */
-class RateLimiterValidationTest extends AbstractTestCase
+final class RateLimiterValidationTest extends AbstractTestCase
 {
     private AbstractRateLimiterService $limiter;
 
-    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -92,13 +93,13 @@ class RateLimiterValidationTest extends AbstractTestCase
     public function testIsLimitedWithBanZeroTtlThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->limiter->isLimitedWithBan('key', 5, 0, 3, 300, 3600, null);
+        $this->limiter->isLimitedWithBan('key', 5, 0, 3, 300, 3600, clientIp: null);
     }
 
     public function testIsLimitedWithBanNegativeTtlThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->limiter->isLimitedWithBan('key', 5, -10, 3, 300, 3600, null);
+        $this->limiter->isLimitedWithBan('key', 5, -10, 3, 300, 3600, clientIp: null);
     }
 
     /**
@@ -107,25 +108,25 @@ class RateLimiterValidationTest extends AbstractTestCase
     public function testIsLimitedWithBanZeroBanTtlThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->limiter->isLimitedWithBan('key', 5, 60, 3, 300, 0, null);
+        $this->limiter->isLimitedWithBan('key', 5, 60, 3, 300, 0, clientIp: null);
     }
 
     public function testIsLimitedWithBanNegativeBanTtlThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->limiter->isLimitedWithBan('key', 5, 60, 3, 300, -1, null);
+        $this->limiter->isLimitedWithBan('key', 5, 60, 3, 300, -1, clientIp: null);
     }
 
     public function testIsLimitedWithBanZeroBanTimeFrameThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->limiter->isLimitedWithBan('key', 5, 60, 3, 0, 3600, null);
+        $this->limiter->isLimitedWithBan('key', 5, 60, 3, 0, 3600, clientIp: null);
     }
 
     public function testIsLimitedWithBanNegativeBanTimeFrameThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->limiter->isLimitedWithBan('key', 5, 60, 3, -1, 3600, null);
+        $this->limiter->isLimitedWithBan('key', 5, 60, 3, -1, 3600, clientIp: null);
     }
 
     /**
@@ -135,7 +136,7 @@ class RateLimiterValidationTest extends AbstractTestCase
     public function testIsLimitedWithBanEmptyKeyThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->limiter->isLimitedWithBan('', 5, 60, 3, 300, 3600, null);
+        $this->limiter->isLimitedWithBan('', 5, 60, 3, 300, 3600, clientIp: null);
     }
 
     public function testIsLimitedWithBanOverlongClientIpThrowsException(): void
@@ -152,13 +153,13 @@ class RateLimiterValidationTest extends AbstractTestCase
     public function testIsLimitedWithBanZeroMaxAttemptsThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->limiter->isLimitedWithBan('key', 5, 60, 0, 300, 3600, null);
+        $this->limiter->isLimitedWithBan('key', 5, 60, 0, 300, 3600, clientIp: null);
     }
 
     public function testIsLimitedWithBanNegativeMaxAttemptsThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->limiter->isLimitedWithBan('key', 5, 60, -3, 300, 3600, null);
+        $this->limiter->isLimitedWithBan('key', 5, 60, -3, 300, 3600, clientIp: null);
     }
 
     // -------------------------------------------------------------------------
@@ -176,7 +177,7 @@ class RateLimiterValidationTest extends AbstractTestCase
      */
     public function testClearNonExistentKeyReturnsFalse(): void
     {
-        $result = $this->limiter->clearRateLimitedKey('non_existent_key_' . microtime(true));
+        $result = $this->limiter->clearRateLimitedKey('non_existent_key_' . microtime(as_float: true));
         $this->assertFalse($result);
     }
 
@@ -201,7 +202,7 @@ class RateLimiterValidationTest extends AbstractTestCase
      */
     public function testClearBanNonExistentKeyReturnsFalse(): void
     {
-        $result = $this->limiter->clearBan('non_existent_key_' . microtime(true));
+        $result = $this->limiter->clearBan('non_existent_key_' . microtime(as_float: true));
         $this->assertFalse($result);
     }
 }

@@ -71,9 +71,9 @@ class RateLimiterServiceRedisSlidingWindow extends AbstractRateLimiterService
         $this->checkKey($key);
         $this->checkTTL($ttl);
 
-        $now = microtime(true);
+        $now = microtime(as_float: true);
         $cutoff = $now - $ttl;
-        $member = sprintf('%.6F:%s', $now, bin2hex(random_bytes(8)));
+        $member = \sprintf('%.6F:%s', $now, bin2hex(random_bytes(8)));
 
         $count = $this->adapter->recordAndCount($key, $now, $member, $cutoff, $ttl);
 

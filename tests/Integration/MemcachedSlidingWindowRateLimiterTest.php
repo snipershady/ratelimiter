@@ -36,21 +36,21 @@ use RateLimiter\Tests\Integration\Contract\AbstractSlidingWindowCounterContractT
  *
  * @example ./vendor/bin/phpunit tests/Integration/MemcachedSlidingWindowRateLimiterTest.php
  */
-class MemcachedSlidingWindowRateLimiterTest extends AbstractSlidingWindowCounterContractTestCase
+final class MemcachedSlidingWindowRateLimiterTest extends AbstractSlidingWindowCounterContractTestCase
 {
     private \Memcached $memcached;
 
     #[\Override]
     public static function setUpBeforeClass(): void
     {
-        set_error_handler(function (int $errno, string $errstr, string $errfile, int $errline): false {
+        set_error_handler(static function (int $errno, string $errstr, string $errfile, int $errline): false {
             if (0 === error_reporting()) {
                 return false;
             }
             throw new \ErrorException($errstr, 0, $errno, $errfile, $errline);
         });
 
-        if (!extension_loaded('memcached')) {
+        if (!\extension_loaded('memcached')) {
             self::markTestSkipped('The memcached extension is not available.');
         }
 
@@ -59,12 +59,11 @@ class MemcachedSlidingWindowRateLimiterTest extends AbstractSlidingWindowCounter
 
         $versions = $memcached->getVersion();
 
-        if (false === $versions || \in_array(false, $versions, true)) {
+        if (false === $versions || \in_array(needle: false, haystack: $versions, strict: true)) {
             self::markTestSkipped('Cannot connect to Memcached at memcache-server:11211.');
         }
     }
 
-    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -75,7 +74,6 @@ class MemcachedSlidingWindowRateLimiterTest extends AbstractSlidingWindowCounter
         $this->memcached->flush();
     }
 
-    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();

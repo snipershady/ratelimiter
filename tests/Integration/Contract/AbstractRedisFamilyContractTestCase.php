@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests\Integration\Contract;
 
 use RateLimiter\Enum\CacheEnum;
@@ -49,7 +51,6 @@ abstract class AbstractRedisFamilyContractTestCase extends AbstractRateLimiterCo
 
     abstract protected function cacheEnum(): CacheEnum;
 
-    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
@@ -58,7 +59,6 @@ abstract class AbstractRedisFamilyContractTestCase extends AbstractRateLimiterCo
         apcu_clear_cache();
     }
 
-    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -409,8 +409,8 @@ abstract class AbstractRedisFamilyContractTestCase extends AbstractRateLimiterCo
         $banTimeFrame = 30;
         $banTtl = 120;
 
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, null); // not limited
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, null); // limited -> records a violation
+        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, clientIp: null); // not limited
+        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, clientIp: null); // limited -> records a violation
 
         // The counter must now be self-healed with a real TTL instead of living forever.
         $this->assertGreaterThan(0, $this->redis->ttl($violationCountKey));

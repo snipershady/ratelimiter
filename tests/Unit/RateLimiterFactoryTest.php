@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
@@ -41,7 +43,7 @@ use RateLimiter\Service\RateLimiterServiceRedisSlidingWindow;
  *
  * @example ./vendor/bin/phpunit tests/Unit/RateLimiterFactoryTest.php
  */
-class RateLimiterFactoryTest extends TestCase
+final class RateLimiterFactoryTest extends TestCase
 {
     public function testFactoryApcuReturnsApcuService(): void
     {
@@ -58,7 +60,7 @@ class RateLimiterFactoryTest extends TestCase
     public function testFactoryRedisWithoutClientThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('Predis\Client required for REDIS backend');
+        $this->expectExceptionMessageIsOrContains('Predis\Client required for REDIS backend');
         AbstractRateLimiterService::factory(CacheEnum::REDIS);
     }
 
@@ -81,7 +83,7 @@ class RateLimiterFactoryTest extends TestCase
     public function testFactoryPhpRedisWithoutClientThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('\Redis instance required for PHP_REDIS backend');
+        $this->expectExceptionMessageIsOrContains('\Redis instance required for PHP_REDIS backend');
         AbstractRateLimiterService::factory(CacheEnum::PHP_REDIS);
     }
 
@@ -104,7 +106,7 @@ class RateLimiterFactoryTest extends TestCase
     public function testFactoryMemcachedWithoutClientThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('\Memcached instance required for MEMCACHED backend');
+        $this->expectExceptionMessageIsOrContains('\Memcached instance required for MEMCACHED backend');
         AbstractRateLimiterService::factory(CacheEnum::MEMCACHED);
     }
 
@@ -131,7 +133,7 @@ class RateLimiterFactoryTest extends TestCase
 
     public function testFactoryApcuSlidingWindowReturnsApcuSlidingWindowService(): void
     {
-        $limiter = AbstractRateLimiterService::factory(CacheEnum::APCU, null, AlgorithmEnum::SLIDING_WINDOW);
+        $limiter = AbstractRateLimiterService::factory(CacheEnum::APCU, algorithmEnum: AlgorithmEnum::SLIDING_WINDOW);
         $this->assertInstanceOf(RateLimiterServiceAPCuSlidingWindow::class, $limiter);
     }
 
@@ -166,7 +168,7 @@ class RateLimiterFactoryTest extends TestCase
     public function testFactoryMemcachedSlidingWindowWithoutClientThrowsException(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('\Memcached instance required for MEMCACHED backend');
-        AbstractRateLimiterService::factory(CacheEnum::MEMCACHED, null, AlgorithmEnum::SLIDING_WINDOW);
+        $this->expectExceptionMessageIsOrContains('\Memcached instance required for MEMCACHED backend');
+        AbstractRateLimiterService::factory(CacheEnum::MEMCACHED, algorithmEnum: AlgorithmEnum::SLIDING_WINDOW);
     }
 }

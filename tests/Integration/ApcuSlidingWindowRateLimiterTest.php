@@ -35,16 +35,14 @@ use RateLimiter\Tests\Integration\Contract\AbstractSlidingWindowCounterContractT
  *
  * @example ./vendor/bin/phpunit tests/Integration/ApcuSlidingWindowRateLimiterTest.php
  */
-class ApcuSlidingWindowRateLimiterTest extends AbstractSlidingWindowCounterContractTestCase
+final class ApcuSlidingWindowRateLimiterTest extends AbstractSlidingWindowCounterContractTestCase
 {
-    #[\Override]
     protected function setUp(): void
     {
         parent::setUp();
         apcu_clear_cache();
     }
 
-    #[\Override]
     protected function tearDown(): void
     {
         parent::tearDown();
@@ -54,6 +52,6 @@ class ApcuSlidingWindowRateLimiterTest extends AbstractSlidingWindowCounterContr
     #[\Override]
     protected function makeLimiter(): AbstractRateLimiterService
     {
-        return AbstractRateLimiterService::factory(CacheEnum::APCU, null, AlgorithmEnum::SLIDING_WINDOW);
+        return AbstractRateLimiterService::factory(CacheEnum::APCU, algorithmEnum: AlgorithmEnum::SLIDING_WINDOW);
     }
 }
