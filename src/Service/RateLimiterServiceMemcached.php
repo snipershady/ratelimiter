@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Service;
 
 /*
@@ -30,6 +32,8 @@ namespace RateLimiter\Service;
  */
 class RateLimiterServiceMemcached extends AbstractRateLimiterService
 {
+    use MemcachedAtomicCounterTrait;
+
     public function __construct(private readonly \Memcached $client)
     {
     }
@@ -44,29 +48,17 @@ class RateLimiterServiceMemcached extends AbstractRateLimiterService
     }
 
     #[\Override]
-    public function isLimitedWithBan(string $key, int $limit, int $ttl, int $maxAttempts, int $banTimeFrame, int $banTtl, ?string $clientIp): bool
+    protected function getViolationCount(string $violationCountKey): int
     {
-        $this->checkTTL($banTtl);
-        $this->checkTTL($ttl);
-        $this->checkTimeFrame($banTimeFrame);
+        return (int) $this->client->get($violationCountKey);
+    }
 
-        $violationCountKey = null !== $clientIp
-            ? 'BAN_violation_count_' . $key . '_' . $clientIp
-            : 'BAN_violation_count_' . $key;
-
-        if ((int) $this->client->get($violationCountKey) >= $maxAttempts) {
-            $ttl = $banTtl;
-        }
-
-        $actual = $this->isLimited($key, $limit, $ttl);
-
-        if ($actual) {
-            // TTL = $banTimeFrame: the violation counter expires $banTimeFrame seconds after
-            // the FIRST violation. atomicIncrement() only sets TTL at key creation (fixed window).
-            $this->atomicIncrement($violationCountKey, $banTimeFrame);
-        }
-
-        return $actual;
+    #[\Override]
+    protected function recordViolation(string $violationCountKey, int $banTimeFrame): int
+    {
+        // TTL = $banTimeFrame: the violation counter expires $banTimeFrame seconds after
+        // the FIRST violation. atomicIncrement() only sets TTL at key creation (fixed window).
+        return $this->atomicIncrement($violationCountKey, $banTimeFrame);
     }
 
     #[\Override]
@@ -77,33 +69,17 @@ class RateLimiterServiceMemcached extends AbstractRateLimiterService
         return $this->client->delete($key);
     }
 
-    /**
-     * Atomically increments a counter, creating it with the given TTL if it does not exist.
-     *
-     * Sequence (compatible with both ASCII and binary Memcached protocol):
-     *   1. increment() — succeeds if the key already exists.
-     *   2. On miss, add() with value 1 and the desired TTL — atomically creates the key
-     *      if no concurrent writer has done so between step 1 and now.
-     *   3. If add() loses the race (another process created the key first), retry increment().
-     *
-     * increment() never resets the key TTL, so the expiry window is fixed from creation.
-     */
-    private function atomicIncrement(string $key, int $ttl): int
+    #[\Override]
+    public function clearBan(string $key, ?string $clientIp = null): bool
     {
-        $count = $this->client->increment($key);
+        $this->checkKey($key);
+        $this->checkClientIp($clientIp);
 
-        if (false !== $count) {
-            return (int) $count;
-        }
+        $violationCountKey = $this->buildViolationCountKey($key, $clientIp);
 
-        // Key does not exist: create it atomically with value 1.
-        if ($this->client->add($key, 1, $ttl)) {
-            return 1;
-        }
+        $mainCleared = $this->client->delete($key);
+        $violationCleared = $this->client->delete($violationCountKey);
 
-        // Another process created the key between our increment() miss and add(); retry.
-        $count = $this->client->increment($key);
-
-        return false !== $count ? (int) $count : 1;
+        return $mainCleared || $violationCleared;
     }
 }

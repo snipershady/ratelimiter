@@ -1,3 +1,7 @@
 /vendor/
 /nbproject/
 /nbproject/private/
+/.phpunit.cache/
+/.phpunit.result.cache
+/.rector.cache/
+/.php-cs-fixer.cache

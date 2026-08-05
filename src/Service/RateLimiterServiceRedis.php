@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace RateLimiter\Service;
 
 use RateLimiter\Adapter\RedisAdapterInterface;
@@ -32,6 +34,8 @@ use RateLimiter\Adapter\RedisAdapterInterface;
  */
 class RateLimiterServiceRedis extends AbstractRateLimiterService
 {
+    use RedisBanTrait;
+
     public function __construct(private readonly RedisAdapterInterface $adapter)
     {
     }
@@ -42,7 +46,15 @@ class RateLimiterServiceRedis extends AbstractRateLimiterService
      * Redis INCR is natively atomic, so no MULTI/EXEC is needed for the
      * increment itself. A transaction is used only for the EXPIRE + GET pair
      * on the first request of each window, ensuring the TTL is bound to the
-     * key before any concurrent reader can observe it without an expiry.
+     * key before any concurrent reader can observe it without an expiry, and
+     * picking up any concurrent increments that raced in during that window.
+     *
+     * Every other request in the window additionally calls expire() with
+     * EXPIRE ... NX, mirroring recordViolation()'s self-healing pattern: it
+     * is a no-op once the TTL is already bound, but heals a key left
+     * permanently without one if the "first request" above ever crashed
+     * between its INCR and expireAndGet() call — otherwise that key would
+     * stay stuck above $limit forever, since INCR alone never sets a TTL.
      */
     #[\Override]
     public function isLimited(string $key, int $limit, int $ttl): bool
@@ -54,45 +66,11 @@ class RateLimiterServiceRedis extends AbstractRateLimiterService
 
         if ($count <= 1) {
             $count = $this->adapter->expireAndGet($key, $ttl);
+        } else {
+            $this->adapter->expire($key, $ttl);
         }
 
         return $count > $limit;
-    }
-
-    /**
-     * {@inheritDoc}
-     *
-     * The violation counter uses a fixed observation window ($banTimeFrame).
-     * Its TTL is set only on the first violation and never renewed, so the
-     * window starts at the first offence and expires $banTimeFrame seconds
-     * later regardless of subsequent activity.
-     */
-    #[\Override]
-    public function isLimitedWithBan(string $key, int $limit, int $ttl, int $maxAttempts, int $banTimeFrame, int $banTtl, ?string $clientIp): bool
-    {
-        $this->checkTTL($banTtl);
-        $this->checkTTL($ttl);
-        $this->checkTimeFrame($banTimeFrame);
-
-        $violationCountKey = null !== $clientIp
-            ? 'BAN_violation_count_' . $key . '_' . $clientIp
-            : 'BAN_violation_count_' . $key;
-
-        if ($this->adapter->get($violationCountKey) >= $maxAttempts) {
-            $ttl = $banTtl;
-        }
-
-        $actual = $this->isLimited($key, $limit, $ttl);
-
-        if ($actual) {
-            $violationCount = $this->adapter->increment($violationCountKey);
-
-            if ($violationCount <= 1) {
-                $this->adapter->expire($violationCountKey, $banTimeFrame);
-            }
-        }
-
-        return $actual;
     }
 
     #[\Override]
