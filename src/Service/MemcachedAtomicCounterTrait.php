@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace RateLimiter\Service;
 
+use RateLimiter\Exception\BackendException;
+
 /*
  * Copyright (C) 2022 Stefano Perrini <perrini.stefano@gmail.com> aka La Matrigna
  *
@@ -22,13 +24,20 @@ namespace RateLimiter\Service;
  */
 
 /**
- * Atomic increment-with-TTL-on-create primitive shared by every
- * Memcached-backed rate limiter, regardless of algorithm: fixed window and
- * sliding window both need "atomically bump a counter, creating it with a
- * TTL if it doesn't exist yet". Extracted so the already-tested CAS-like
- * dance (see RateLimiterServiceMemcachedUnitTest) is exercised identically
- * by RateLimiterServiceMemcached and RateLimiterServiceMemcachedSlidingWindow
+ * The Memcached primitives shared by every Memcached-backed rate limiter,
+ * regardless of algorithm: an atomic increment-with-TTL-on-create, a counter
+ * read, and a write. Fixed window and sliding window both need all three.
+ * Extracted so the already-tested CAS-like dance (see
+ * RateLimiterServiceMemcachedUnitTest) is exercised identically by
+ * RateLimiterServiceMemcached and RateLimiterServiceMemcachedSlidingWindow
  * instead of being hand-duplicated.
+ *
+ * Every method fails closed on a genuine backend fault, which for Memcached
+ * takes real care: the extension reports both "not found" and "the server is
+ * unreachable" as the same false return value, and only getResultCode()
+ * distinguishes them. Reading that false as a count of 0 — as a plain
+ * `(int) $client->get(...)` does — turns an outage into "this client has made
+ * no requests", which is precisely the reading that disables limiting.
  *
  * Requires the using class to expose a `\Memcached $client` property, as
  * both classes above already do via constructor promotion.
@@ -91,6 +100,54 @@ trait MemcachedAtomicCounterTrait
     }
 
     /**
+     * Plain read of the counter at $key, or 0 if it genuinely does not exist.
+     *
+     * get() returns false for a cache miss AND for every backend failure
+     * (connection refused, host lookup failure, a key the server rejects),
+     * so getResultCode() is the only thing that separates the two:
+     * RES_NOTFOUND is the miss, anything else is a fault we must not paper
+     * over. The distinction matters most for the ban violation counter — a
+     * fabricated 0 there reads as "this client has never been limited", so
+     * the ban silently stops being applied for as long as Memcached is
+     * degraded — and for the sliding window's previous bucket, where it
+     * quietly discards up to half the window's traffic from the count.
+     *
+     * @throws BackendException
+     */
+    private function fetchCount(string $key): int
+    {
+        $value = $this->client->get($key);
+
+        if (false !== $value) {
+            return (int) $value;
+        }
+
+        if (\Memcached::RES_NOTFOUND !== $this->client->getResultCode()) {
+            throw $this->memcachedFailure('get', $key);
+        }
+
+        return 0;
+    }
+
+    /**
+     * Unconditionally (over)writes $key with $value, applying TTL $ttl.
+     *
+     * Fails closed like every other primitive here: this write backs the
+     * sliding window's bucket-ttl metadata, and a silently dropped write
+     * leaves clearRateLimitedKey()/clearBan() unable to locate the buckets
+     * they are supposed to delete, so they would report "nothing to clear"
+     * on a key that is in fact still being limited.
+     *
+     * @throws BackendException
+     */
+    private function storeValue(string $key, int $value, int $ttl): void
+    {
+        if (!$this->client->set($key, $value, $this->normalizeTtl($ttl))) {
+            throw $this->memcachedFailure('set', $key);
+        }
+    }
+
+    /**
      * Converts a relative TTL above Memcached's 30-day threshold into an
      * absolute Unix timestamp, so callers can keep passing a plain "seconds
      * from now" value regardless of magnitude, instead of it being silently
@@ -101,9 +158,9 @@ trait MemcachedAtomicCounterTrait
         return $ttl > self::MAX_RELATIVE_TTL ? time() + $ttl : $ttl;
     }
 
-    private function memcachedFailure(string $operation, string $key): \RuntimeException
+    private function memcachedFailure(string $operation, string $key): BackendException
     {
-        return new \RuntimeException(\sprintf(
+        return new BackendException(\sprintf(
             'Memcached %s() failed for key "%s": %s (code %d)',
             $operation,
             $key,

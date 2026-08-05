@@ -50,9 +50,9 @@ namespace RateLimiter\Service;
  * The exact same {@see incrementBucket()}/{@see getBucketCount()} primitives
  * also implement the ban-violation counter, which intentionally stays
  * fixed-window (see the class-level note on
- * AbstractRateLimiterService::isLimitedWithBan()): getViolationCount() is
- * just a plain bucket read, recordViolation() is just a bucket increment —
- * both single, un-bucketed keys, exactly like the fixed-window backends.
+ * AbstractRateLimiterService::isLimitedWithBan()): readCounter() is just a
+ * plain bucket read, bumpCounter() is just a bucket increment — both on
+ * single, un-bucketed keys, exactly like the fixed-window backends.
  *
  * clearRateLimitedKey()/clearBan() need to know which bucket(s) belong to a
  * key, but $ttl — the bucket size — is only ever passed to isLimited(), not
@@ -63,24 +63,27 @@ namespace RateLimiter\Service;
  * key (with a generous TTL of its own, so it outlives both buckets it
  * describes); clearRateLimitedKey()/clearBan() read it back to locate the
  * current and previous bucket. A key that was never rate-limited has no
- * metadata, so clearing it correctly reports "nothing to clear".
+ * metadata, so clearing it correctly reports "nothing to clear". That write
+ * happens only when a bucket is actually created, not on every request — see
+ * {@see rememberBucketTtl()}.
  *
- * Known limitation, shared in spirit with the "ban is not retroactive
- * mid-window" note on AbstractRateLimiterService::isLimitedWithBan(): bucket
- * keys are namespaced by $ttl (floor(now / $ttl)), so calling isLimited() for
- * the same $key with a *different* $ttl than before — exactly what
- * isLimitedWithBan() does when it swaps in $banTtl — starts counting in a
- * fresh namespace rather than rewriting the old one in place. The old
- * namespace's buckets are left to expire on their own (bounded by their own
- * $ttl * 2 storage lifetime) rather than being eagerly deleted on every
- * mismatch: eagerly deleting them would also wipe out a still-active ban
- * bucket on any call where the violation counter happens to have already
- * expired while $banTtl has not (a common, intentional configuration — see
- * the README's own $banTimeFrame=300 / $banTtl=3600 example), which would
- * prematurely end the ban. In practice this means a $key switching between
- * two $ttl values in quick succession may see a small, temporary residual
- * count from the abandoned namespace for up to that namespace's own
- * $ttl * 2 seconds — never longer, and never a permanent leak.
+ * Known limitation: bucket keys are namespaced by $ttl (floor(now / $ttl)),
+ * so calling isLimited() for the same $key with a *different* $ttl than
+ * before starts counting in a fresh namespace rather than rewriting the old
+ * one in place. The old namespace's buckets are left to expire on their own,
+ * bounded by their own $ttl * 2 storage lifetime, rather than being eagerly
+ * deleted on every mismatch — eager deletion would mean a scan or a second
+ * metadata entry per $ttl ever used, to reclaim keys that are already
+ * self-expiring. In practice a $key alternating between two $ttl values in
+ * quick succession may see a small, temporary residual count from the
+ * abandoned namespace for up to that namespace's own $ttl * 2 seconds —
+ * never longer, and never a permanent leak.
+ *
+ * This used to be reachable through isLimitedWithBan(), which swapped $banTtl
+ * in as the window and so re-bucketed the key on every ban. It no longer
+ * does: a ban is a lockout in front of the counter and never changes $ttl
+ * (see AbstractRateLimiterService::isLimitedWithBan()), so reaching this now
+ * takes a caller genuinely passing two different $ttl values for one $key.
  *
  * @author Stefano Perrini <perrini.stefano@gmail.com> aka La Matrigna
  */
@@ -116,30 +119,32 @@ abstract class AbstractSlidingWindowCounterService extends AbstractRateLimiterSe
      * Unconditionally (over)writes $key with $value, applying TTL $ttl.
      * Used only for the bucket-ttl metadata entry — never needs to be atomic
      * with a concurrent read/write of the same key, since it merely records
-     * "the most recent $ttl this key was used with".
+     * "the most recent $ttl this key was used with", and only ever on the
+     * request that creates a bucket ({@see rememberBucketTtl()}).
      */
     abstract protected function setKey(string $key, int $value, int $ttl): void;
 
-    /**
-     * Deletes $key. Returns true if a key was actually removed.
-     */
-    abstract protected function deleteKey(string $key): bool;
+    // deleteKey() is declared by AbstractRateLimiterService, which needs the
+    // same primitive to clear the violation counter and the ban marker. The
+    // bucket deletions below reuse it rather than declaring a second one.
 
     #[\Override]
     public function isLimited(string $key, int $limit, int $ttl): bool
     {
-        $this->checkKey($key);
-        $this->checkTTL($ttl);
+        $this->checkIsLimitedArguments($key, $limit, $ttl);
 
         $now = time();
         $bucketIndex = intdiv($now, $ttl);
         $elapsedFraction = ($now % $ttl) / $ttl;
 
-        $this->setKey($this->bucketTtlMetaKey($key), $ttl, $ttl * self::BUCKET_TTL_METADATA_MULTIPLIER);
-
         // Bucket TTL is ttl*2: the previous bucket must still be readable
         // for the whole lifetime of the current one before it's no longer needed.
         $currentCount = $this->incrementBucket($this->bucketKey($key, $ttl, $bucketIndex), $ttl * 2);
+
+        if (1 === $currentCount) {
+            $this->rememberBucketTtl($key, $ttl);
+        }
+
         $previousCount = $this->getBucketCount($this->bucketKey($key, $ttl, $bucketIndex - 1));
 
         $weightedCount = $previousCount * (1 - $elapsedFraction) + $currentCount;
@@ -147,24 +152,64 @@ abstract class AbstractSlidingWindowCounterService extends AbstractRateLimiterSe
         return $weightedCount > $limit;
     }
 
+    /**
+     * {@inheritDoc}
+     * Repeats isLimited()'s weighting without the increment, so peek() reports
+     * the same quantity the limit decision is actually taken on.
+     *
+     * Rounded UP, deliberately. The weighted count is a float, and a caller
+     * reads `remaining` as "requests I may still make": rounding 2.4 down to 2
+     * against a limit of 3 would promise one more request that the very next
+     * call would refuse (2.4 + 1 > 3). Rounding up makes
+     * `limit - used` equal to floor(limit - weighted), which is exactly how
+     * many further requests fit.
+     */
     #[\Override]
-    protected function getViolationCount(string $violationCountKey): int
+    protected function peekUsage(string $key, int $ttl): int
     {
-        return $this->getBucketCount($violationCountKey);
+        $now = time();
+        $bucketIndex = intdiv($now, $ttl);
+        $elapsedFraction = ($now % $ttl) / $ttl;
+
+        $currentCount = $this->getBucketCount($this->bucketKey($key, $ttl, $bucketIndex));
+        $previousCount = $this->getBucketCount($this->bucketKey($key, $ttl, $bucketIndex - 1));
+
+        return (int) ceil($previousCount * (1 - $elapsedFraction) + $currentCount);
+    }
+
+    /**
+     * {@inheritDoc}
+     * The full window, as an upper bound. This algorithm's quota is not
+     * released at an instant but bleeds back continuously as the previous
+     * bucket's weight decays, so there is no single "reset" moment to report;
+     * $ttl is the point by which the current bucket has certainly stopped
+     * counting against the caller.
+     */
+    #[\Override]
+    protected function peekResetSeconds(string $key, int $ttl): int
+    {
+        return $ttl;
+    }
+
+    #[\Override]
+    protected function readCounter(string $counterKey): int
+    {
+        return $this->getBucketCount($counterKey);
     }
 
     /**
      * {@inheritDoc}
      *
-     * The violation counter is intentionally NOT bucketed like the main
-     * counter: it uses the plain fixed-window primitive directly, since the
-     * ban observation window is fixed-window by design (see the class-level
-     * note on AbstractRateLimiterService::isLimitedWithBan()).
+     * Neither the violation counter nor the ban marker is bucketed like the
+     * main counter: both use the plain fixed-window primitive directly on a
+     * single un-bucketed key, since the ban's own bookkeeping is fixed-window
+     * by design (see the class-level note on
+     * AbstractRateLimiterService::isLimitedWithBan()).
      */
     #[\Override]
-    protected function recordViolation(string $violationCountKey, int $banTimeFrame): int
+    protected function bumpCounter(string $counterKey, int $ttl): int
     {
-        return $this->incrementBucket($violationCountKey, $banTimeFrame);
+        return $this->incrementBucket($counterKey, $ttl);
     }
 
     /**
@@ -184,18 +229,41 @@ abstract class AbstractSlidingWindowCounterService extends AbstractRateLimiterSe
         return $this->clearBuckets($key);
     }
 
-    #[\Override]
-    public function clearBan(string $key, ?string $clientIp = null): bool
+    // clearBan() is inherited from AbstractRateLimiterService: it is
+    // clearRateLimitedKey() plus the two counter deletions, and
+    // clearRateLimitedKey() above already knows how to find this algorithm's
+    // buckets. There is nothing bucket-specific left for an override to add.
+
+    /**
+     * Records which $ttl this key is currently bucketed with, for
+     * clearRateLimitedKey()/clearBan() to find later.
+     *
+     * Called only when the increment above returned 1, i.e. only by the
+     * request that just created a bucket — not by every request. The write is
+     * pure overhead on the hot path (an extra Memcached round trip per
+     * request, for a value that is almost always identical to what is already
+     * stored), and a new bucket appears at most once per $ttl seconds per key,
+     * so this collapses it from once-per-request to once-per-window under any
+     * load worth rate limiting.
+     *
+     * The metadata still outlives every bucket it describes, which is the only
+     * property clearBuckets() needs. A bucket created at T lives until T + 2 *
+     * $ttl; the metadata written at that same T lives until T + 3 * $ttl. That
+     * holds for the previous bucket too, whose own creation wrote its own
+     * metadata one window earlier.
+     *
+     * Two consequences worth naming, both bounded and self-correcting:
+     * the write now happens just after the increment rather than just before
+     * it, so a clear landing in that gap sees a bucket with no metadata yet;
+     * and a write that fails leaves the key without metadata until the next
+     * bucket rollover rewrites it. In both cases clearRateLimitedKey() reports
+     * "nothing to clear" for at most one $ttl, and the counter itself keeps
+     * expiring normally regardless — the buckets carry their own TTLs and
+     * never depend on this entry.
+     */
+    private function rememberBucketTtl(string $key, int $ttl): void
     {
-        $this->checkKey($key);
-        $this->checkClientIp($clientIp);
-
-        $violationCountKey = $this->buildViolationCountKey($key, $clientIp);
-
-        $mainCleared = $this->clearBuckets($key);
-        $violationCleared = $this->deleteKey($violationCountKey);
-
-        return $mainCleared || $violationCleared;
+        $this->setKey($this->bucketTtlMetaKey($key), $ttl, $ttl * self::BUCKET_TTL_METADATA_MULTIPLIER);
     }
 
     private function clearBuckets(string $key): bool
@@ -209,11 +277,21 @@ abstract class AbstractSlidingWindowCounterService extends AbstractRateLimiterSe
         return $this->clearBucketsForTtl($key, $ttl);
     }
 
+    /**
+     * The metadata entry goes with the buckets it describes. Left behind it
+     * would outlive them by design (its TTL is deliberately longer), so a
+     * later clear would keep finding it, keep deriving bucket keys from it,
+     * and keep reporting "nothing to clear" for a key that genuinely has
+     * nothing left — while the entry itself lingered for up to 3 * $ttl.
+     * Deleting it makes the key's state after a clear identical to its state
+     * before it was ever rate-limited.
+     */
     private function clearBucketsForTtl(string $key, int $ttl): bool
     {
         $bucketIndex = intdiv(time(), $ttl);
         $deletedCurrent = $this->deleteKey($this->bucketKey($key, $ttl, $bucketIndex));
         $deletedPrevious = $this->deleteKey($this->bucketKey($key, $ttl, $bucketIndex - 1));
+        $this->deleteKey($this->bucketTtlMetaKey($key));
 
         return $deletedCurrent || $deletedPrevious;
     }
@@ -241,11 +319,11 @@ abstract class AbstractSlidingWindowCounterService extends AbstractRateLimiterSe
      */
     private function bucketKey(string $key, int $ttl, int $bucketIndex): string
     {
-        return $key . ':' . $ttl . ':' . $bucketIndex;
+        return $this->cacheKey($key) . ':' . $ttl . ':' . $bucketIndex;
     }
 
     private function bucketTtlMetaKey(string $key): string
     {
-        return $key . self::BUCKET_TTL_SUFFIX;
+        return $this->cacheKey($key) . self::BUCKET_TTL_SUFFIX;
     }
 }

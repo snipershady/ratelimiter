@@ -30,6 +30,12 @@ namespace RateLimiter\Adapter;
  * expireAndGet() wraps EXPIRE + GET in a single transaction so the TTL is
  * always set before the value is read back.
  *
+ * Every method fails closed: any backend fault must surface as a
+ * {@see \RateLimiter\Exception\BackendException}, never as a fabricated 0 or a
+ * silently skipped write. Both are the same mistake in different disguises —
+ * a count of 0 reads as "well under the limit", and a skipped EXPIRE leaves a
+ * counter that can never expire.
+ *
  * @author Stefano Perrini <perrini.stefano@gmail.com> aka La Matrigna
  */
 interface RedisAdapterInterface
@@ -37,6 +43,8 @@ interface RedisAdapterInterface
     /**
      * Atomically increment the counter for $key and return the new value.
      * Redis INCR is atomic by design; no MULTI/EXEC wrapper is needed.
+     *
+     * @throws \RateLimiter\Exception\BackendException
      */
     public function increment(string $key): int;
 
@@ -44,11 +52,16 @@ interface RedisAdapterInterface
      * Set the TTL on $key and return its current value in a single transaction.
      * Called only on the first request of a window (counter == 1) to bind the
      * expiry to the key before any concurrent reader can observe it without a TTL.
+     *
+     * @throws \RateLimiter\Exception\BackendException
      */
     public function expireAndGet(string $key, int $ttl): int;
 
     /**
      * Return the current integer value of $key, or 0 if the key does not exist.
+     * A backend fault must throw rather than be reported as that same 0.
+     *
+     * @throws \RateLimiter\Exception\BackendException
      */
     public function get(string $key): int;
 
@@ -59,11 +72,32 @@ interface RedisAdapterInterface
      * once the window is bound, and self-healing if a prior crash left the key
      * incremented but without a TTL (which a plain "increment, then conditionally
      * expire" step cannot guarantee).
+     *
+     * Requires Redis >= 7.0, which introduced the NX flag on EXPIRE. On an
+     * older server this fails rather than degrading quietly, because a
+     * counter that never gets a TTL never expires.
+     *
+     * @throws \RateLimiter\Exception\BackendException
      */
     public function expire(string $key, int $ttl): void;
 
     /**
      * Delete $key and return the number of keys actually removed (0 or 1).
+     *
+     * @throws \RateLimiter\Exception\BackendException
      */
     public function del(string $key): int;
+
+    /**
+     * Remaining lifetime of $key in seconds, as Redis reports it: a positive
+     * number, -1 for a key with no expiry, or -2 for a key that does not
+     * exist. Callers are expected to interpret the two negatives themselves,
+     * since what they mean depends on what is being asked.
+     *
+     * Read-only: used by peek() to report `Retry-After`, never on the path
+     * that decides whether a request is limited.
+     *
+     * @throws \RateLimiter\Exception\BackendException
+     */
+    public function ttl(string $key): int;
 }

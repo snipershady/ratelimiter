@@ -87,6 +87,50 @@ abstract class AbstractRedisSlidingLogContractTestCase extends AbstractRateLimit
         $this->assertFalse($limiter->isLimited($key, $limit, $ttl)); // fully free, no smoothing
     }
 
+    /**
+     * The sliding log stores one sorted-set member per request, and a blocked
+     * request is recorded just like an allowed one — while also refreshing the
+     * key's EXPIRE, so a client that keeps knocking keeps the key alive
+     * indefinitely. Uncapped, that is unbounded memory growth driven purely by
+     * attacker traffic: a single key reached 20k members / ~3 MB before this
+     * cap existed, and would have kept going.
+     *
+     * The trim keeps the $limit + 1 newest members, which is the smallest
+     * number that still separates "at the limit" from "over it" — so the
+     * answer stays exact while storage stops tracking traffic volume.
+     */
+    public function testSlidingLogMemoryIsCappedUnderSustainedLoad(): void
+    {
+        $limiter = $this->makeLimiter();
+        $key = $this->uniqueKey('flood');
+        $limit = 5;
+        $ttl = 60; // long enough that nothing ages out by score during the test
+
+        for ($i = 0; $i < 500; ++$i) {
+            $limiter->isLimited($key, $limit, $ttl);
+        }
+
+        $this->assertSame($limit + 1, $this->redis->zcard($this->physicalKey($key)));
+    }
+
+    /**
+     * The cap must not cost accuracy at the boundary it is closest to: a key
+     * sitting at exactly $limit requests is still under the limit, and the
+     * very next request is over it.
+     */
+    public function testCapPreservesTheExactLimitBoundary(): void
+    {
+        $limiter = $this->makeLimiter();
+        $key = $this->uniqueKey('capboundary');
+        $limit = 3;
+        $ttl = 60;
+
+        $this->assertFalse($limiter->isLimited($key, $limit, $ttl));
+        $this->assertFalse($limiter->isLimited($key, $limit, $ttl));
+        $this->assertFalse($limiter->isLimited($key, $limit, $ttl)); // exactly at the limit
+        $this->assertTrue($limiter->isLimited($key, $limit, $ttl));  // over it
+    }
+
     public function testLimitOneAgainTtlExpire(): void
     {
         $limiter = $this->makeLimiter();
@@ -96,68 +140,10 @@ abstract class AbstractRedisSlidingLogContractTestCase extends AbstractRateLimit
         $sleep = 2;
 
         $this->assertFalse($limiter->isLimited($key, $limit, $ttl));
-        $this->assertSame($ttl, $this->redis->ttl($key));
+        $this->assertSame($ttl, $this->redis->ttl($this->physicalKey($key)));
 
         sleep($sleep);
         $this->assertTrue($limiter->isLimited($key, $limit, $ttl));
-        $this->assertSame($ttl, $this->redis->ttl($key)); // EXPIRE is refreshed on every call, unlike the fixed window
-    }
-
-    // -------------------------------------------------------------------------
-    // isLimitedWithBan() — basic lifecycle (identical to RateLimiterServiceRedis,
-    // via the same RedisBanTrait).
-    // -------------------------------------------------------------------------
-
-    public function testRateLimitWithBan(): void
-    {
-        $limiter = $this->makeLimiter();
-        $key = $this->uniqueKey();
-        $limit = 1;
-        $maxAttempts = 3;
-        $ttl = 2;
-        $banTimeFrame = 4;
-        $banTtl = 4;
-        $clientIp = null;
-
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp)); // first request: not limited
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));  // violation_count = 1
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));  // violation_count = 2
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));  // violation_count = 3 = maxAttempts
-
-        sleep(3); // let ttl expire to enable the ban ttl
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp)); // ban window opens: first request of new window is free
-        $this->assertSame($banTtl, $this->redis->ttl($key));
-
-        sleep($banTtl + 1); // let ban ttl expire
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp)); // ban expired: back to normal ttl window
-        $this->assertSame($ttl, $this->redis->ttl($key));
-    }
-
-    public function testClearBanActuallyUnbansClient(): void
-    {
-        $limiter = $this->makeLimiter();
-        $key = $this->uniqueKey('clearban');
-        $limit = 1;
-        $maxAttempts = 3;
-        $ttl = 2;
-        $banTimeFrame = 30;
-        $banTtl = 60;
-        $clientIp = '203.0.113.9';
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // violation_count = 1
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // violation_count = 2
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // violation_count = 3 = maxAttempts
-
-        sleep($ttl + 1); // let the normal window expire
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-        $this->assertSame($banTtl, $this->redis->ttl($key)); // confirms the client is genuinely banned
-
-        $this->assertTrue($limiter->clearBan($key, $clientIp));
-
-        $result = $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-        $this->assertFalse($result);
-        $this->assertSame($ttl, $this->redis->ttl($key));
+        $this->assertSame($ttl, $this->redis->ttl($this->physicalKey($key))); // EXPIRE is refreshed on every call, unlike the fixed window
     }
 }

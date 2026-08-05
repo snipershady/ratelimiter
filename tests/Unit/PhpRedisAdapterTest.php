@@ -6,6 +6,7 @@ namespace RateLimiter\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
 use RateLimiter\Adapter\PhpRedisAdapter;
+use RateLimiter\Exception\BackendException;
 
 /*
  * Copyright (C) 2022 Stefano Perrini <perrini.stefano@gmail.com> aka La Matrigna
@@ -166,9 +167,46 @@ final class PhpRedisAdapterTest extends TestCase
     public function testExpireDelegatesWithNxFlag(): void
     {
         $redis = $this->createMock(\Redis::class);
-        $redis->expects($this->once())->method('expire')->with('key', 60, 'NX');
+        $redis->expects($this->once())->method('expire')->with('key', 60, 'NX')->willReturn(true);
 
         $adapter = new PhpRedisAdapter($redis);
+        $adapter->expire('key', 60);
+    }
+
+    /**
+     * php-redis maps EXPIRE's integer 0 reply onto false, and with the NX flag
+     * that 0 is the ordinary outcome on every request after the first one of a
+     * window: the key already has a TTL, so there is nothing to do. It must
+     * stay a silent no-op, or the limiter would throw on almost every request.
+     */
+    public function testExpireTreatsFalseWithoutErrorAsNoOp(): void
+    {
+        $redis = $this->createStub(\Redis::class);
+        $redis->method('expire')->willReturn(false);
+        $redis->method('getLastError')->willReturn(null);
+
+        $adapter = new PhpRedisAdapter($redis);
+        $adapter->expire('key', 60);
+
+        $this->assertNull($redis->getLastError()); // reaching here without an exception is the point
+    }
+
+    /**
+     * The same false, but with an error reply recorded: a genuine failure,
+     * most commonly a Redis older than 7.0 rejecting the NX flag. Swallowing
+     * it would leave the counter without a TTL, so it could never expire and
+     * would lock the key out permanently.
+     */
+    public function testExpireThrowsOnError(): void
+    {
+        $redis = $this->createStub(\Redis::class);
+        $redis->method('expire')->willReturn(false);
+        $redis->method('getLastError')->willReturn('ERR wrong number of arguments');
+
+        $adapter = new PhpRedisAdapter($redis);
+
+        $this->expectException(BackendException::class);
+        $this->expectExceptionMessageIsOrContains('Redis EXPIRE ... NX failed for key "key"');
         $adapter->expire('key', 60);
     }
 
@@ -182,6 +220,24 @@ final class PhpRedisAdapterTest extends TestCase
         $this->assertSame(1, $adapter->del('key'));
     }
 
+    /**
+     * DEL reports "nothing to delete" as 0, so a false is always a genuine
+     * failure. Casting it to that same 0 would make clearBan() report a clean
+     * "nothing was banned" while the ban is in fact still in place.
+     */
+    public function testDelThrowsOnError(): void
+    {
+        $redis = $this->createStub(\Redis::class);
+        $redis->method('del')->willReturn(false);
+        $redis->method('getLastError')->willReturn('connection lost');
+
+        $adapter = new PhpRedisAdapter($redis);
+
+        $this->expectException(BackendException::class);
+        $this->expectExceptionMessageIsOrContains('Redis DEL failed for key "key"');
+        $adapter->del('key');
+    }
+
     // -------------------------------------------------------------------------
     // recordAndCount() — sliding-window-log primitive
     // -------------------------------------------------------------------------
@@ -192,14 +248,15 @@ final class PhpRedisAdapterTest extends TestCase
         $redis->method('multi')->willReturnSelf();
         $redis->method('zAdd')->willReturnSelf();
         $redis->method('zRemRangeByScore')->willReturnSelf();
+        $redis->method('zRemRangeByRank')->willReturnSelf();
         $redis->method('zCard')->willReturnSelf();
         $redis->method('expire')->willReturnSelf();
-        // exec()[0]=zAdd, [1]=zRemRangeByScore, [2]=zCard (the count), [3]=expire
-        $redis->method('exec')->willReturn([1, 0, 3, true]);
+        // exec()[0]=zAdd, [1]=zRemRangeByScore, [2]=zRemRangeByRank, [3]=zCard (the count), [4]=expire
+        $redis->method('exec')->willReturn([1, 0, 0, 3, true]);
 
         $adapter = new PhpRedisAdapter($redis);
 
-        $this->assertSame(3, $adapter->recordAndCount('key', 1000.0, 'member', 500.0, 30));
+        $this->assertSame(3, $adapter->recordAndCount('key', 1000.0, 'member', 500.0, 30, 10));
     }
 
     /**
@@ -213,6 +270,7 @@ final class PhpRedisAdapterTest extends TestCase
         $redis->method('multi')->willReturnSelf();
         $redis->method('zAdd')->willReturnSelf();
         $redis->method('zRemRangeByScore')->willReturnSelf();
+        $redis->method('zRemRangeByRank')->willReturnSelf();
         $redis->method('zCard')->willReturnSelf();
         $redis->method('expire')->willReturnSelf();
         $redis->method('exec')->willReturn(false);
@@ -221,7 +279,7 @@ final class PhpRedisAdapterTest extends TestCase
         $adapter = new PhpRedisAdapter($redis);
 
         $this->expectException(\RuntimeException::class);
-        $adapter->recordAndCount('key', 1000.0, 'member', 500.0, 30);
+        $adapter->recordAndCount('key', 1000.0, 'member', 500.0, 30, 10);
     }
 
     /**
@@ -236,14 +294,15 @@ final class PhpRedisAdapterTest extends TestCase
         $redis->method('multi')->willReturnSelf();
         $redis->method('zAdd')->willReturnSelf();
         $redis->method('zRemRangeByScore')->willReturnSelf();
+        $redis->method('zRemRangeByRank')->willReturnSelf();
         $redis->method('zCard')->willReturnSelf();
         $redis->method('expire')->willReturnSelf();
-        $redis->method('exec')->willReturn([1, 0, false, true]);
+        $redis->method('exec')->willReturn([1, 0, 0, false, true]);
         $redis->method('getLastError')->willReturn('WRONGTYPE ...');
 
         $adapter = new PhpRedisAdapter($redis);
 
         $this->expectException(\RuntimeException::class);
-        $adapter->recordAndCount('key', 1000.0, 'member', 500.0, 30);
+        $adapter->recordAndCount('key', 1000.0, 'member', 500.0, 30, 10);
     }
 }

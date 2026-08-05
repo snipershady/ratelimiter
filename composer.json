@@ -25,18 +25,19 @@
         }
     },
     "require": {
-        "php": "^8.3",
-        "predis/predis": "^3.2"
+        "php": "^8.3"
     },
     "suggest": {
-        "ext-apcu": "Required to use the APCU backend (CacheEnum::APCU)",
-        "ext-redis": "Required to use the native Redis extension backend (CacheEnum::PHP_REDIS)",
-        "ext-memcached": "Required to use the Memcached backend (CacheEnum::MEMCACHED)"
+        "ext-apcu": "Required to use the APCu backend (CacheEnum::APCU)",
+        "ext-redis": "Required to use the native Redis extension backend (CacheEnum::PHP_REDIS). Needs Redis server >= 7.0",
+        "ext-memcached": "Required to use the Memcached backend (CacheEnum::MEMCACHED)",
+        "predis/predis": "Required to use the pure-PHP Redis backend (CacheEnum::REDIS). Needs Redis server >= 7.0"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.95",
-        "phpunit/phpunit": "^13.2",
         "phpstan/phpstan": "^2.2",
+        "phpunit/phpunit": "^13.2",
+        "predis/predis": "^3.2",
         "rector/rector": "^2.5.5"
     },
     "scripts": {

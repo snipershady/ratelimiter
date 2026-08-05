@@ -34,31 +34,58 @@ class RateLimiterServiceMemcached extends AbstractRateLimiterService
 {
     use MemcachedAtomicCounterTrait;
 
-    public function __construct(private readonly \Memcached $client)
+    public function __construct(private readonly \Memcached $client, string $keyPrefix = self::DEFAULT_KEY_PREFIX)
     {
+        parent::__construct($keyPrefix);
     }
 
     #[\Override]
     public function isLimited(string $key, int $limit, int $ttl): bool
     {
-        $this->checkKey($key);
-        $this->checkTTL($ttl);
+        $this->checkIsLimitedArguments($key, $limit, $ttl);
 
-        return $this->atomicIncrement($key, $ttl) > $limit;
+        return $this->atomicIncrement($this->cacheKey($key), $ttl) > $limit;
     }
 
     #[\Override]
-    protected function getViolationCount(string $violationCountKey): int
+    protected function readCounter(string $counterKey): int
     {
-        return (int) $this->client->get($violationCountKey);
+        return $this->fetchCount($counterKey);
     }
 
     #[\Override]
-    protected function recordViolation(string $violationCountKey, int $banTimeFrame): int
+    protected function bumpCounter(string $counterKey, int $ttl): int
     {
-        // TTL = $banTimeFrame: the violation counter expires $banTimeFrame seconds after
-        // the FIRST violation. atomicIncrement() only sets TTL at key creation (fixed window).
-        return $this->atomicIncrement($violationCountKey, $banTimeFrame);
+        // atomicIncrement() only applies the TTL at key creation, which is
+        // exactly the create-only rule the primitive's contract requires.
+        return $this->atomicIncrement($counterKey, $ttl);
+    }
+
+    #[\Override]
+    protected function deleteKey(string $counterKey): bool
+    {
+        return $this->client->delete($counterKey);
+    }
+
+    #[\Override]
+    protected function peekUsage(string $key, int $ttl): int
+    {
+        return $this->fetchCount($this->cacheKey($key));
+    }
+
+    /**
+     * {@inheritDoc}
+     * The full window, always — an upper bound rather than a reading.
+     * Memcached exposes no way to ask how long a key has left: neither the
+     * text nor the binary protocol returns a remaining exptime, which is also
+     * why this backend's own tests verify ban windows behaviourally instead of
+     * by introspection. Over-stating Retry-After keeps the answer safe; the
+     * client simply waits longer than it strictly had to.
+     */
+    #[\Override]
+    protected function peekResetSeconds(string $key, int $ttl): int
+    {
+        return $ttl;
     }
 
     #[\Override]
@@ -66,20 +93,6 @@ class RateLimiterServiceMemcached extends AbstractRateLimiterService
     {
         $this->checkKey($key);
 
-        return $this->client->delete($key);
-    }
-
-    #[\Override]
-    public function clearBan(string $key, ?string $clientIp = null): bool
-    {
-        $this->checkKey($key);
-        $this->checkClientIp($clientIp);
-
-        $violationCountKey = $this->buildViolationCountKey($key, $clientIp);
-
-        $mainCleared = $this->client->delete($key);
-        $violationCleared = $this->client->delete($violationCountKey);
-
-        return $mainCleared || $violationCleared;
+        return $this->client->delete($this->cacheKey($key));
     }
 }

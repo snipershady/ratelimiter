@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace RateLimiter\Tests\Integration;
 
 use RateLimiter\Enum\CacheEnum;
+use RateLimiter\Exception\BackendException;
 use RateLimiter\Tests\Integration\Contract\AbstractRedisFamilyContractTestCase;
 
 /*
@@ -75,30 +76,49 @@ final class PhpRedisRateLimiterTest extends AbstractRedisFamilyContractTestCase
         $key = $this->uniqueKey('wrongtype');
 
         // A list value makes INCR fail with WRONGTYPE instead of a numeric result.
-        $this->redis->rPush($key, 'not_a_counter');
+        $this->redis->rPush($this->physicalKey($key), 'not_a_counter');
 
         $this->expectException(\RuntimeException::class);
         $limiter->isLimited($key, 5, 60);
     }
 
     /**
-     * Regression test for PhpRedisAdapter::get(): \Redis::get() returns false
-     * both for a legitimate cache miss and for a genuine WRONGTYPE error, with
-     * no way to tell them apart from the return value alone. Before the fix,
-     * getViolationCount() treated a WRONGTYPE error on the violation counter
-     * the same as "no violations yet", silently disabling the ban feature for
-     * that client instead of failing closed.
+     * The violation counter must fail closed too. Left to return a fabricated
+     * 0, a poisoned counter would read as "no violations yet" on every call
+     * and the ban could never accumulate towards its threshold — silently
+     * disabling the feature for that client.
      */
     public function testPhpRedisFailsClosedOnWrongTypeViolationCounter(): void
     {
         $limiter = $this->makeLimiter();
         $key = $this->uniqueKey('wrongtype_ban');
-        $violationCountKey = 'BAN_violation_count_' . $key;
 
-        // A list value makes GET fail with WRONGTYPE instead of a numeric result.
-        $this->redis->rPush($violationCountKey, 'not_a_counter');
+        // A list value makes the counter's INCR fail with WRONGTYPE instead of
+        // returning a number.
+        $this->redis->rPush($this->physicalViolationKey($key), 'not_a_counter');
 
-        $this->expectException(\RuntimeException::class);
+        // limit=0 so the very first request is a violation: the violation
+        // counter is only touched once the rate limit is actually exceeded, so
+        // a request that stays under it would never reach the poisoned key.
+        $this->expectException(BackendException::class);
+        $limiter->isLimitedWithBan($key, 0, 60, 3, 30, 120, clientIp: null);
+    }
+
+    /**
+     * The lockout marker is read on EVERY isLimitedWithBan() call, before the
+     * rate counter is even consulted, which makes it the most damaging place
+     * for a fail-open: reporting "no marker" on a backend error reads as "this
+     * client is not banned", handing a banned client its access back precisely
+     * while the infrastructure is misbehaving.
+     */
+    public function testPhpRedisFailsClosedOnWrongTypeBanMarker(): void
+    {
+        $limiter = $this->makeLimiter();
+        $key = $this->uniqueKey('wrongtype_marker');
+
+        $this->redis->rPush($this->physicalBanKey($key), 'not_a_marker');
+
+        $this->expectException(BackendException::class);
         $limiter->isLimitedWithBan($key, 5, 60, 3, 30, 120, clientIp: null);
     }
 }

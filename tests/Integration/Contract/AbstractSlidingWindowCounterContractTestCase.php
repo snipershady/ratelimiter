@@ -96,6 +96,31 @@ abstract class AbstractSlidingWindowCounterContractTestCase extends AbstractRate
     }
 
     /**
+     * clearRateLimitedKey() must leave no trace behind, including the internal
+     * bucket-ttl metadata entry this algorithm keeps in order to know which
+     * buckets belong to a key.
+     *
+     * That entry deliberately outlives the buckets it describes (3 * $ttl
+     * against their 2 * $ttl), so leaving it behind is not self-correcting on
+     * the timescale that matters: a later clear would keep finding it, keep
+     * deriving bucket keys from it, and keep reporting "nothing to clear" for
+     * a key that genuinely has nothing left — while the orphan itself lingered.
+     */
+    public function testClearingAKeyAlsoRemovesItsBucketMetadata(): void
+    {
+        $limiter = $this->makeLimiter();
+        $key = $this->uniqueKey('meta_orphan');
+        $ttl = 3;
+
+        $limiter->isLimited($key, 5, $ttl);
+        $this->assertTrue($limiter->clearRateLimitedKey($key));
+
+        // With the metadata gone there is nothing left to locate buckets from,
+        // so a second clear correctly reports that the key is already clean.
+        $this->assertFalse($limiter->clearRateLimitedKey($key));
+    }
+
+    /**
      * The defining behavioural difference from the fixed window: right after
      * crossing exactly one bucket boundary, a client that was previously at
      * the limit is still partially restricted by the decaying weight of the
@@ -122,131 +147,5 @@ abstract class AbstractSlidingWindowCounterContractTestCase extends AbstractRate
         // counter instead still carries almost the full weight of the
         // previous (filled) bucket: weighted ~= 3*(1-~0) + 1 = ~4 > 3.
         $this->assertTrue($limiter->isLimited($key, $limit, $ttl));
-    }
-
-    // -------------------------------------------------------------------------
-    // isLimitedWithBan() — basic lifecycle (identical across both backends,
-    // since the violation counter is a plain fixed-window key on both).
-    // -------------------------------------------------------------------------
-
-    public function testRateLimitWithBan(): void
-    {
-        $limiter = $this->makeLimiter();
-        $key = $this->uniqueKey();
-        $limit = 1;
-        $maxAttempts = 3;
-        $ttl = 2;
-        $banTimeFrame = 10;
-        $banTtl = 6;
-        $clientIp = null;
-
-        $this->alignToBucketBoundary($ttl);
-
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp)); // first request: not limited
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));  // violation_count = 1
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));  // violation_count = 2
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));  // violation_count = 3 = maxAttempts
-
-        sleep(2 * $ttl); // the normal-window bucket fully decays (guaranteed clean, see testTtlExpiration)
-
-        // violation_count >= maxAttempts: ttl escalates to $banTtl. First
-        // request lands in a brand-new $banTtl bucket: not limited.
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-        // Second request in the same still-fresh $banTtl bucket: limited.
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-
-        sleep(2 * $banTtl); // ban bucket fully decays AND violation_count (banTimeFrame=10) expires
-
-        // Reverts to the normal $ttl namespace, long after both the ban
-        // bucket and violation_count have naturally expired: a clean slate.
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-    }
-
-    /**
-     * clearBan() must delete both the (banTtl-namespaced) main bucket that
-     * is actively enforcing the ban and the violation counter, using the
-     * bucket-ttl metadata isLimited() maintains to locate the former.
-     */
-    public function testClearBanActuallyUnbansClient(): void
-    {
-        $limiter = $this->makeLimiter();
-        $key = $this->uniqueKey('clearban');
-        $limit = 1;
-        $maxAttempts = 2;
-        $ttl = 2;
-        $banTimeFrame = 30;
-        $banTtl = 10;
-        $clientIp = '203.0.113.9';
-
-        $this->alignToBucketBoundary($ttl);
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // not limited
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // violation_count = 1
-
-        sleep(2 * $ttl); // normal-window bucket fully decays
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // not limited (fresh bucket)
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // violation_count = 2 = maxAttempts
-
-        // ban window opens: fresh $banTtl bucket, first request free
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-
-        $this->assertTrue($limiter->clearBan($key, $clientIp));
-
-        // clearBan() only clears the ban ($banTtl) bucket it can locate via
-        // the metadata isLimited() last wrote — the *pre-ban* normal-$ttl
-        // bucket from the two calls above is a different, older namespace
-        // entry it never touches (see the class-level note on
-        // AbstractSlidingWindowCounterService). Give it time to naturally
-        // expire before checking, otherwise this assertion would be testing
-        // the documented bounded-residual behaviour, not a genuine unban.
-        sleep((2 * $ttl) + 1);
-
-        // Genuinely unbanned: the ban bucket, violation_count, and the old
-        // pre-ban normal bucket have all expired, so this lands on a fresh
-        // normal-$ttl bucket.
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-    }
-
-    /**
-     * Reverting from $banTtl back to the normal $ttl lands in a different
-     * bucket namespace (see the class-level note on
-     * AbstractSlidingWindowCounterService for why old-namespace buckets are
-     * left to expire naturally rather than eagerly deleted on every switch).
-     * As long as the old namespace's buckets have had time to naturally
-     * expire before the revert — true in any realistic deployment, where
-     * $banTtl is normally much larger than $ttl — the revert lands on a
-     * genuinely clean slate rather than a leaked, contaminated one.
-     */
-    public function testNormalWindowIsCleanAfterBanNamespaceNaturallyExpires(): void
-    {
-        $limiter = $this->makeLimiter();
-        $key = $this->uniqueKey('ban_revert');
-        $limit = 1;
-        $ttl = 2;
-        $maxAttempts = 2;
-        $banTimeFrame = 10;
-        $banTtl = 3;
-        $clientIp = null;
-
-        $this->alignToBucketBoundary($ttl);
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // not limited
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // violation_count = 1
-
-        sleep(2 * $ttl); // normal-window bucket naturally expires
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // not limited (fresh bucket)
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // violation_count = 2 = maxAttempts
-
-        sleep(2 * $ttl); // this normal-window bucket also naturally expires
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // ban window opens ($banTtl=3)
-
-        sleep(2 * $banTtl); // ban bucket naturally expires; violation_count (banTimeFrame=10) also expires by now
-
-        // Reverts to the normal $ttl namespace, long after both the ban
-        // bucket and the pre-ban normal buckets have naturally expired.
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
     }
 }

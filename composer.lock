@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "dfe53746514699427f92ff967c1e10f4",
+    "content-hash": "b6e5843ed38923ac25a5ab08fce7d2f2",
     "packages": [
         {
             "name": "predis/predis",

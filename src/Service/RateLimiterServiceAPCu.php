@@ -35,27 +35,59 @@ class RateLimiterServiceAPCu extends AbstractRateLimiterService
     #[\Override]
     public function isLimited(string $key, int $limit, int $ttl): bool
     {
-        $this->checkKey($key);
-        $this->checkTTL($ttl);
+        $this->checkIsLimitedArguments($key, $limit, $ttl);
         $step = 1;
 
-        $actual = $this->getActual($key, $step, $ttl);
+        $actual = $this->getActual($this->cacheKey($key), $step, $ttl);
 
         return $actual > $limit;
     }
 
     #[\Override]
-    protected function getViolationCount(string $violationCountKey): int
+    protected function readCounter(string $counterKey): int
     {
-        return (int) apcu_fetch($violationCountKey);
+        return (int) apcu_fetch($counterKey);
     }
 
     #[\Override]
-    protected function recordViolation(string $violationCountKey, int $banTimeFrame): int
+    protected function bumpCounter(string $counterKey, int $ttl): int
     {
-        // TTL = $banTimeFrame: the violation counter expires $banTimeFrame seconds after
-        // the FIRST violation. apcu_inc() only sets the TTL at key creation (fixed window).
-        return $this->getActual($violationCountKey, 1, $banTimeFrame);
+        // apcu_inc() only applies the TTL at key creation, which is exactly the
+        // create-only rule the primitive's contract requires.
+        return $this->getActual($counterKey, 1, $ttl);
+    }
+
+    #[\Override]
+    protected function deleteKey(string $counterKey): bool
+    {
+        return apcu_delete($counterKey);
+    }
+
+    #[\Override]
+    protected function peekUsage(string $key, int $ttl): int
+    {
+        return (int) apcu_fetch($this->cacheKey($key));
+    }
+
+    /**
+     * {@inheritDoc}
+     * Exact. apcu_key_info() reports the TTL the key was CREATED with plus its
+     * creation time, not the remaining lifetime the way Redis's ttl() does, so
+     * the remainder has to be derived. Anything missing or already elapsed
+     * falls back to the full window.
+     */
+    #[\Override]
+    protected function peekResetSeconds(string $key, int $ttl): int
+    {
+        $info = apcu_key_info($this->cacheKey($key));
+
+        if (!\is_array($info) || !isset($info['creation_time'], $info['ttl'])) {
+            return $ttl;
+        }
+
+        $remaining = (int) $info['creation_time'] + (int) $info['ttl'] - time();
+
+        return $remaining > 0 ? $remaining : $ttl;
     }
 
     #[\Override]
@@ -63,20 +95,6 @@ class RateLimiterServiceAPCu extends AbstractRateLimiterService
     {
         $this->checkKey($key);
 
-        return apcu_delete($key);
-    }
-
-    #[\Override]
-    public function clearBan(string $key, ?string $clientIp = null): bool
-    {
-        $this->checkKey($key);
-        $this->checkClientIp($clientIp);
-
-        $violationCountKey = $this->buildViolationCountKey($key, $clientIp);
-
-        $mainCleared = apcu_delete($key);
-        $violationCleared = apcu_delete($violationCountKey);
-
-        return $mainCleared || $violationCleared;
+        return apcu_delete($this->cacheKey($key));
     }
 }

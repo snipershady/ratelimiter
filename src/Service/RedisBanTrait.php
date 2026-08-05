@@ -39,40 +39,33 @@ namespace RateLimiter\Service;
 trait RedisBanTrait
 {
     #[\Override]
-    protected function getViolationCount(string $violationCountKey): int
+    protected function readCounter(string $counterKey): int
     {
-        return $this->adapter->get($violationCountKey);
+        return $this->adapter->get($counterKey);
     }
 
     /**
      * {@inheritDoc}
      *
-     * expire() uses EXPIRE ... NX, so this is safe to call on every
-     * violation: it binds the window on the first one and is a no-op
-     * afterwards, without depending on a non-atomic "increment, then
-     * conditionally expire" step that could leave the counter permanently
-     * without a TTL if a crash landed between the two.
+     * expire() uses EXPIRE ... NX, so this is safe to call on every bump: it
+     * binds the window on the first one and is a no-op afterwards, without
+     * depending on a non-atomic "increment, then conditionally expire" step
+     * that could leave the counter permanently without a TTL if a crash landed
+     * between the two. That NX is also what implements the create-only rule
+     * the primitive's contract requires.
      */
     #[\Override]
-    protected function recordViolation(string $violationCountKey, int $banTimeFrame): int
+    protected function bumpCounter(string $counterKey, int $ttl): int
     {
-        $count = $this->adapter->increment($violationCountKey);
-        $this->adapter->expire($violationCountKey, $banTimeFrame);
+        $count = $this->adapter->increment($counterKey);
+        $this->adapter->expire($counterKey, $ttl);
 
         return $count;
     }
 
     #[\Override]
-    public function clearBan(string $key, ?string $clientIp = null): bool
+    protected function deleteKey(string $counterKey): bool
     {
-        $this->checkKey($key);
-        $this->checkClientIp($clientIp);
-
-        $violationCountKey = $this->buildViolationCountKey($key, $clientIp);
-
-        $mainCleared = $this->adapter->del($key) > 0;
-        $violationCleared = $this->adapter->del($violationCountKey) > 0;
-
-        return $mainCleared || $violationCleared;
+        return $this->adapter->del($counterKey) > 0;
     }
 }

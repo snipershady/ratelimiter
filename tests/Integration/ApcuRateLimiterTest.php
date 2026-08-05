@@ -26,13 +26,15 @@ use RateLimiter\Tests\Integration\Contract\AbstractRateLimiterContractTestCase;
  */
 
 /**
- * Integration tests for the APCU backend. TTL-expiration, limit-counting and
- * clear-nonexistent-key behaviour are inherited from
- * AbstractRateLimiterContractTestCase. The ban-lifecycle tests below stay local
- * (rather than living in the shared Redis-family contract) because APCu's
- * only way to introspect the applied TTL, apcu_key_info($key)['ttl'], reports
- * the TTL set at key creation — not the remaining TTL the way Redis's ttl()
- * does — so the assertion shape genuinely differs from the Redis-family one.
+ * Integration tests for the APCU backend. TTL-expiration, limit-counting,
+ * clear-nonexistent-key and the whole ban lifecycle are inherited from
+ * AbstractRateLimiterContractTestCase. The ban tests used to be duplicated
+ * here because each backend needed its own way of proving which TTL had been
+ * applied to the rate key — APCu's apcu_key_info($key)['ttl'] reports the TTL
+ * set at creation rather than the remaining one, so the assertion shape
+ * differed from Redis's. A ban no longer touches the rate key's TTL, so there
+ * is nothing backend-specific left to assert and one shared test covers all
+ * four backends.
  *
  * @author Stefano Perrini <perrini.stefano@gmail.com> aka La Matrigna
  *
@@ -58,142 +60,23 @@ final class ApcuRateLimiterTest extends AbstractRateLimiterContractTestCase
         return AbstractRateLimiterService::factory(CacheEnum::APCU);
     }
 
-    // -------------------------------------------------------------------------
-    // isLimitedWithBan() — basic lifecycle
-    // -------------------------------------------------------------------------
-
-    public function testRateLimitWithBan(): void
-    {
-        $limiter = $this->makeLimiter();
-        $key = $this->uniqueKey();
-        $limit = 1;
-        $maxAttempts = 3;
-        $ttl = 2;
-        $banTimeFrame = 4;
-        $banTtl = 5;
-        $clientIp = null;
-
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-
-        sleep($ttl + 1);
-        $this->assertFalse($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-        $this->assertSame($banTtl, apcu_key_info($key)['ttl']);
-
-        sleep($ttl + 1);
-        $this->assertTrue($limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp));
-        $this->assertSame($banTtl, apcu_key_info($key)['ttl']);
-    }
-
     /**
-     * After $banTimeFrame seconds the violation counter expires. The client must
-     * no longer be considered for banning and the key must be created with $ttl,
-     * not $banTtl.
-     *
-     * Timeline (banTimeFrame=6, ttl=2):
-     *   t=0  req1: NOT limited.  req2: LIMITED --> violation_count=1, TTL=6s
-     *   t=3  sleep(ttl+1): main key expired; violation_count has ~3s left
-     *   t=3  req3: NOT limited.  req4: LIMITED --> violation_count=2 (≥ maxAttempts=2)
-     *   t=9  sleep(banTimeFrame): violation_count expired at t≈6; main key also expired
-     *   t=9  req5: violation_count=0 --> NOT banned; key created with $ttl (not $banTtl) ✓
+     * APCu is the backend where a key collision does the most damage, because
+     * it does the least to announce itself: it has no type system to object
+     * the way Redis's WRONGTYPE does, so an unnamespaced limiter would simply
+     * increment the application's own value and read a meaningless count back
+     * out — corrupting data with no error anywhere.
      */
-    public function testBanTimeFrameExpirationResetsViolations(): void
+    public function testApplicationKeyOfTheSameNameIsUntouched(): void
     {
         $limiter = $this->makeLimiter();
-        $key = $this->uniqueKey('btf');
-        $limit = 1;
-        $ttl = 2;
-        $maxAttempts = 2;
-        $banTimeFrame = 6;
-        $banTtl = 60;
-        $clientIp = null;
+        $key = $this->uniqueKey('collision');
 
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // violation_count = 1
+        apcu_store($key, 'application value');
 
-        sleep($ttl + 1); // t≈3s: main key expired; violation_count still alive
+        $this->assertFalse($limiter->isLimited($key, 5, 60));
+        $this->assertTrue($limiter->clearRateLimitedKey($key));
 
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // NOT limited
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp); // violation_count = 2
-
-        sleep($banTimeFrame); // t≈9s: violation_count and main key both expired
-
-        $result = $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-        $this->assertFalse($result);
-        $this->assertSame($ttl, apcu_key_info($key)['ttl']); // key created with $ttl, confirming no ban
-    }
-
-    /**
-     * Each clientIp has an independent violation counter. Client A reaching the
-     * ban threshold must not affect Client B whose counter is still below maxAttempts.
-     */
-    public function testClientIpIsolation(): void
-    {
-        $limiter = $this->makeLimiter();
-        $key = $this->uniqueKey('ip_iso');
-        $limit = 1;
-        $ttl = 60;
-        $maxAttempts = 2;
-        $banTimeFrame = 120;
-        $banTtl = 120;
-        $clientIpA = '192.168.1.1';
-        $clientIpB = '192.168.1.2';
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIpA);
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIpA);
-        $limiter->clearRateLimitedKey($key);
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIpA);
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIpA);
-        $limiter->clearRateLimitedKey($key);
-
-        // violation_A=2 >= maxAttempts: key must be created with $banTtl
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIpA);
-        $this->assertSame($banTtl, apcu_key_info($key)['ttl']);
-        $limiter->clearRateLimitedKey($key);
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIpB);
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIpB);
-        $limiter->clearRateLimitedKey($key);
-
-        // violation_B=1 < maxAttempts: key must be created with normal $ttl
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIpB);
-        $this->assertSame($ttl, apcu_key_info($key)['ttl']);
-    }
-
-    /**
-     * Regression test: clearRateLimitedKey() alone only deletes the main request
-     * counter, never the violation counter, so a banned client would be re-banned
-     * on its very next request. clearBan() must clear both.
-     */
-    public function testClearBanActuallyUnbansClient(): void
-    {
-        $limiter = $this->makeLimiter();
-        $key = $this->uniqueKey('clearban');
-        $limit = 1;
-        $maxAttempts = 3;
-        $ttl = 2;
-        $banTimeFrame = 30;
-        $banTtl = 60;
-        $clientIp = '203.0.113.9';
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-
-        sleep($ttl + 1);
-
-        $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-        $this->assertSame($banTtl, apcu_key_info($key)['ttl']);
-
-        $this->assertTrue($limiter->clearBan($key, $clientIp));
-
-        $result = $limiter->isLimitedWithBan($key, $limit, $ttl, $maxAttempts, $banTimeFrame, $banTtl, $clientIp);
-        $this->assertFalse($result);
-        $this->assertSame($ttl, apcu_key_info($key)['ttl']);
+        $this->assertSame('application value', apcu_fetch($key));
     }
 }

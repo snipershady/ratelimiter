@@ -33,8 +33,9 @@ class RateLimiterServiceMemcachedSlidingWindow extends AbstractSlidingWindowCoun
 {
     use MemcachedAtomicCounterTrait;
 
-    public function __construct(private readonly \Memcached $client)
+    public function __construct(private readonly \Memcached $client, string $keyPrefix = self::DEFAULT_KEY_PREFIX)
     {
+        parent::__construct($keyPrefix);
     }
 
     #[\Override]
@@ -46,13 +47,13 @@ class RateLimiterServiceMemcachedSlidingWindow extends AbstractSlidingWindowCoun
     #[\Override]
     protected function getBucketCount(string $bucketKey): int
     {
-        return (int) $this->client->get($bucketKey);
+        return $this->fetchCount($bucketKey);
     }
 
     #[\Override]
     protected function setKey(string $key, int $value, int $ttl): void
     {
-        $this->client->set($key, $value, $this->normalizeTtl($ttl));
+        $this->storeValue($key, $value, $ttl);
     }
 
     #[\Override]

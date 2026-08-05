@@ -36,8 +36,9 @@ class RateLimiterServiceRedis extends AbstractRateLimiterService
 {
     use RedisBanTrait;
 
-    public function __construct(private readonly RedisAdapterInterface $adapter)
+    public function __construct(private readonly RedisAdapterInterface $adapter, string $keyPrefix = self::DEFAULT_KEY_PREFIX)
     {
+        parent::__construct($keyPrefix);
     }
 
     /**
@@ -50,7 +51,7 @@ class RateLimiterServiceRedis extends AbstractRateLimiterService
      * picking up any concurrent increments that raced in during that window.
      *
      * Every other request in the window additionally calls expire() with
-     * EXPIRE ... NX, mirroring recordViolation()'s self-healing pattern: it
+     * EXPIRE ... NX, mirroring bumpCounter()'s self-healing pattern: it
      * is a no-op once the TTL is already bound, but heals a key left
      * permanently without one if the "first request" above ever crashed
      * between its INCR and expireAndGet() call — otherwise that key would
@@ -59,18 +60,43 @@ class RateLimiterServiceRedis extends AbstractRateLimiterService
     #[\Override]
     public function isLimited(string $key, int $limit, int $ttl): bool
     {
-        $this->checkKey($key);
-        $this->checkTTL($ttl);
+        $this->checkIsLimitedArguments($key, $limit, $ttl);
 
-        $count = $this->adapter->increment($key);
+        $cacheKey = $this->cacheKey($key);
+        $count = $this->adapter->increment($cacheKey);
 
         if ($count <= 1) {
-            $count = $this->adapter->expireAndGet($key, $ttl);
+            $count = $this->adapter->expireAndGet($cacheKey, $ttl);
         } else {
-            $this->adapter->expire($key, $ttl);
+            $this->adapter->expire($cacheKey, $ttl);
         }
 
         return $count > $limit;
+    }
+
+    /**
+     * {@inheritDoc}
+     * A plain GET of the same counter isLimited() increments.
+     */
+    #[\Override]
+    protected function peekUsage(string $key, int $ttl): int
+    {
+        return $this->adapter->get($this->cacheKey($key));
+    }
+
+    /**
+     * {@inheritDoc}
+     * Exact: Redis reports the counter's remaining lifetime directly, which is
+     * precisely when the fixed window rolls over. A key with no TTL (-1) or no
+     * key at all (-2) both mean there is nothing holding the quota down, so
+     * the full window is the honest conservative answer.
+     */
+    #[\Override]
+    protected function peekResetSeconds(string $key, int $ttl): int
+    {
+        $remaining = $this->adapter->ttl($this->cacheKey($key));
+
+        return $remaining > 0 ? $remaining : $ttl;
     }
 
     #[\Override]
@@ -78,6 +104,6 @@ class RateLimiterServiceRedis extends AbstractRateLimiterService
     {
         $this->checkKey($key);
 
-        return (bool) $this->adapter->del($key);
+        return (bool) $this->adapter->del($this->cacheKey($key));
     }
 }
