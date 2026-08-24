@@ -9,7 +9,6 @@ use Rector\Config\RectorConfig;
 use Rector\Naming\Rector\Assign\RenameVariableToMatchMethodCallReturnTypeRector;
 use Rector\Naming\Rector\Class_\RenamePropertyToMatchTypeRector;
 use Rector\Naming\Rector\ClassMethod\RenameVariableToMatchNewTypeRector;
-use Rector\PHPUnit\Set\PHPUnitSetList;
 use Rector\Set\ValueObject\LevelSetList;
 
 return RectorConfig::configure()
@@ -46,9 +45,6 @@ return RectorConfig::configure()
                         phpunitNarrowAsserts: true,
                         phpunitMockToStub: true,
                 )
-                ->withSets([
-                    PHPUnitSetList::PHPUNIT_130,
-                ])
                 ->withAttributesSets(phpunit: true)
                 ->withComposerBased(phpunit: true)
                 ->withSets(
